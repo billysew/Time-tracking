@@ -1,0 +1,78 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  EMPLOYEE
+  MANAGER
+  ADMIN
+}
+
+enum OvertimeStatus {
+  PENDING
+  REVIEWED
+  APPROVED
+  REJECTED
+}
+
+model Employee {
+  id         String   @id @default(cuid())
+  name       String
+  email      String   @unique
+  team       String
+  department String
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  overtimeEntries OvertimeEntry[]
+  user            User?
+
+  @@map("employees")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  role         Role     @default(EMPLOYEE)
+  employeeId   String?  @unique
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  employee        Employee?       @relation(fields: [employeeId], references: [id])
+  reviewedEntries OvertimeEntry[] @relation("ReviewedBy")
+
+  @@map("users")
+}
+
+model OvertimeEntry {
+  id             String         @id @default(cuid())
+  employeeId     String
+  employeeName   String
+  dateWorked     DateTime       @db.Date
+  startTime      String?
+  endTime        String?
+  totalHours     Decimal        @db.Decimal(5, 2)
+  reason         String         @db.Text
+  jiraTicket     String
+  status         OvertimeStatus @default(PENDING)
+  reviewedById   String?
+  reviewedAt     DateTime?
+  managerComment String?        @db.Text
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  employee   Employee @relation(fields: [employeeId], references: [id])
+  reviewedBy User?    @relation("ReviewedBy", fields: [reviewedById], references: [id])
+
+  @@index([employeeId])
+  @@index([dateWorked])
+  @@index([status])
+  @@index([jiraTicket])
+  @@map("overtime_entries")
+}
