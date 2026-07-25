@@ -64,13 +64,40 @@ Useful `glab api` flags: `-X/--method`, `-f/--raw-field key=value` (string),
 Porcelain equivalents that are convenient interactively: `glab mr list`,
 `glab mr view <iid>`, `glab mr diff <iid>`, `glab repo clone <group/project>`.
 
-Every MR head is published as a git ref, which is how `gl_mr_bundle.sh` gets a diff
+Every MR head is published as a git ref, which is how `build_bundle.sh` gets a diff
 with real context lines instead of the API's truncated hunks:
 
 ```bash
 git fetch origin "+refs/merge-requests/42/head:refs/dual-review/mr-42"
 git diff -U15 <base_sha> <head_sha>
 ```
+
+## GitHub
+
+GitHub does the same thing at `refs/pull/N/head`, and that ref is all a PR review
+needs — `gh` is used only for the title and description, so a PR review still works
+on a machine that has git but no `gh`:
+
+```bash
+git fetch origin "+refs/pull/42/head:refs/dual-review/pr-42"
+git merge-base origin/main refs/dual-review/pr-42     # the base to diff from
+```
+
+Diff from the **merge base**, never from the tip of the base branch — otherwise every
+commit that landed on `main` since the PR was opened shows up as part of the PR, and
+both reviewers waste their time reviewing other people's code.
+
+```bash
+gh auth status
+gh api repos/OWNER/REPO/pulls/42                      # metadata: title, body, base.ref
+gh api repos/OWNER/REPO/pulls/42/comments --paginate  # existing review threads
+```
+
+Fedora: `sudo dnf install gh`, then `gh auth login`. Read-only scopes are enough.
+
+A PR fetched by number resolves against `origin`. Reviewing a PR that lives on a fork
+of a repo you cloned directly will fail to find the ref — add the fork as a remote, or
+use `--branch` mode against the fork's branch instead.
 
 ## codex exec: flags and known traps
 
@@ -108,6 +135,9 @@ codex exec --cd /path/to/repo --sandbox read-only --skip-git-repo-check \
 | Symptom | Cause and fix |
 |---|---|
 | `could not read MR !N` | Wrong project or not authenticated. Run `glab auth status`; pass `--project group/proj` to the bundle script. |
+| `origin is GitHub but --mr was requested` | Forge mismatch — use `--pr N`, or just `--detect N` and let the remote decide. |
+| `could not fetch refs/pull/N/head` | The PR number doesn't exist on `origin`, or it lives on a fork. Check `gh pr list`. |
+| PR diff includes unrelated commits | The base branch moved. The script diffs from the merge base to avoid this; if you passed `--base`, make sure it names the PR's real target branch. |
 | Empty or tiny `diff.patch` | Shallow clone. `git fetch --unshallow`, then rebuild the bundle. |
 | `local objects missing` warning | The MR head was force-pushed or the clone is shallow; the script fell back to the API diff. Findings will have less surrounding context — say so in the report. |
 | `codex not found` | Codex isn't on PATH. The review can still run single-reviewer, but the report must state that no second opinion was obtained. |

@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
-# Build a self-contained "review bundle" for a GitLab merge request or a branch diff.
+# Build a self-contained "review bundle" for a GitLab MR, a GitHub PR, or a plain diff.
 #
 # The bundle is the single source of truth that BOTH reviewers read, which is what
 # makes the two opinions comparable. If Claude and Codex review different material,
 # their findings can't be merged meaningfully.
 #
 # Usage:
-#   gl_mr_bundle.sh --mr 42 [--repo /path/to/clone] [--project group/proj] [--out DIR]
-#   gl_mr_bundle.sh --branch feature/x [--base main] [--repo /path] [--out DIR]
-#   gl_mr_bundle.sh --working [--repo /path] [--out DIR]     # uncommitted changes
+#   build_bundle.sh --mr 42 [--repo /path/to/clone] [--project group/proj] [--out DIR]
+#   build_bundle.sh --pr 42 [--repo /path/to/clone] [--project owner/repo] [--out DIR]
+#   build_bundle.sh --branch feature/x [--base main] [--repo /path] [--out DIR]
+#   build_bundle.sh --working [--repo /path] [--out DIR]      # uncommitted changes
+#   build_bundle.sh --detect 42 [--repo /path]                # infer MR vs PR from remote
 #
 # Writes into the bundle directory:
-#   meta.json      MR metadata (empty object for --branch/--working)
+#   meta.json      MR/PR metadata (minimal object for --branch/--working)
 #   diff.patch     unified diff with generous context
 #   files.txt      changed file paths, one per line
 #   stat.txt       diffstat
@@ -29,12 +31,14 @@ PROJECT=""
 OUT=""
 CONTEXT="${DUAL_REVIEW_CONTEXT:-15}"
 
-die() { printf 'gl_mr_bundle: %s\n' "$*" >&2; exit 1; }
-note() { printf 'gl_mr_bundle: %s\n' "$*" >&2; }
+die() { printf 'build_bundle: %s\n' "$*" >&2; exit 1; }
+note() { printf 'build_bundle: %s\n' "$*" >&2; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --mr)      MODE=mr;      IID="${2:?--mr needs an IID}"; shift 2 ;;
+    --mr)      MODE=mr;      IID="${2:?--mr needs a number}"; shift 2 ;;
+    --pr)      MODE=pr;      IID="${2:?--pr needs a number}"; shift 2 ;;
+    --detect)  MODE=detect;  IID="${2:?--detect needs a number}"; shift 2 ;;
     --branch)  MODE=branch;  BRANCH="${2:?--branch needs a name}"; shift 2 ;;
     --working) MODE=working; shift ;;
     --base)    BASE="${2:?}"; shift 2 ;;
@@ -42,18 +46,55 @@ while [ $# -gt 0 ]; do
     --project) PROJECT="${2:?}"; shift 2 ;;
     --out)     OUT="${2:?}"; shift 2 ;;
     --context) CONTEXT="${2:?}"; shift 2 ;;
-    -h|--help) sed -n '1,30p' "$0"; exit 0 ;;
+    -h|--help) sed -n '1,32p' "$0"; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
 
-[ -n "$MODE" ] || die "pick one of --mr / --branch / --working"
+[ -n "$MODE" ] || die "pick one of --mr / --pr / --detect / --branch / --working"
 command -v git >/dev/null || die "git not found"
 REPO="$(cd "$REPO" && pwd)"
 git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || die "$REPO is not a git repository"
 
 OUT="${OUT:-$(mktemp -d "${TMPDIR:-/tmp}/dual-review-XXXXXX")}"
 mkdir -p "$OUT"
+
+REMOTE_URL="$(git -C "$REPO" remote get-url origin 2>/dev/null || true)"
+
+# The forge is a property of the remote, not of what the user called the change.
+# People say "MR" and "PR" interchangeably, so trust the remote over the wording.
+detect_forge() {
+  case "$REMOTE_URL" in
+    *gitlab*) printf 'gitlab' ;;
+    *github*) printf 'github' ;;
+    *)        printf 'unknown' ;;
+  esac
+}
+
+if [ "$MODE" = "detect" ]; then
+  case "$(detect_forge)" in
+    gitlab) MODE=mr; note "origin is GitLab - treating !$IID as a merge request" ;;
+    github) MODE=pr; note "origin is GitHub - treating #$IID as a pull request" ;;
+    *) die "cannot tell which forge '$REMOTE_URL' is - pass --mr or --pr explicitly" ;;
+  esac
+fi
+
+# Guard the common mix-up early: asking for an MR on a GitHub remote otherwise fails
+# deep inside glab with an opaque 404.
+if [ "$MODE" = "mr" ] && [ "$(detect_forge)" = "github" ]; then
+  die "origin is GitHub but --mr was requested; use --pr $IID"
+fi
+if [ "$MODE" = "pr" ] && [ "$(detect_forge)" = "gitlab" ]; then
+  die "origin is GitLab but --pr was requested; use --mr $IID"
+fi
+
+# owner/repo for the GitHub API, from --project or the remote URL.
+gh_slug() {
+  if [ -n "$PROJECT" ]; then printf '%s' "$PROJECT"; return; fi
+  printf '%s' "$REMOTE_URL" \
+    | sed -E 's#^git@[^:]+:#-#; s#^ssh://git@[^/]+/#-#; s#^https?://[^/]+/#-#' \
+    | sed -E 's#^-##; s#\.git$##'
+}
 
 # glab api needs a project path. :fullpath is resolved from the git remote; an
 # explicit --project overrides it for cases where the remote is a fork or a mirror.
@@ -125,6 +166,48 @@ PY
   fi
   ;;
 
+pr)
+  SLUG="$(gh_slug)"
+  [ -n "$SLUG" ] || die "could not work out owner/repo from '$REMOTE_URL' - pass --project owner/repo"
+
+  # GitHub publishes every PR head at refs/pull/N/head, and that ref alone is enough
+  # to build the diff. gh is used for metadata (title, body, base branch) when it is
+  # available, but the review does not depend on it - a PR review still works with
+  # nothing but git and network access to the remote.
+  note "fetching PR #$IID head ref from $SLUG"
+  git -C "$REPO" fetch -q origin "+refs/pull/$IID/head:refs/dual-review/pr-$IID" 2>/dev/null \
+    || die "could not fetch refs/pull/$IID/head - does PR #$IID exist on origin?"
+  HEAD_SHA="$(git -C "$REPO" rev-parse "refs/dual-review/pr-$IID")"
+
+  if command -v gh >/dev/null 2>&1; then
+    gh api "repos/$SLUG/pulls/$IID" > "$OUT/meta.json" 2>/dev/null || printf '{}\n' > "$OUT/meta.json"
+    BASE_REF="$(python3 -c 'import json,sys
+try: print((json.load(open(sys.argv[1])).get("base") or {}).get("ref") or "")
+except Exception: print("")' "$OUT/meta.json")"
+  else
+    note "gh not found - continuing without PR title/description"
+    printf '{}\n' > "$OUT/meta.json"
+    BASE_REF=""
+  fi
+
+  if [ -z "$BASE_REF" ]; then
+    BASE_REF="${BASE:-$(git -C "$REPO" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||')}"
+    BASE_REF="${BASE_REF:-main}"
+  fi
+  git -C "$REPO" fetch -q origin "$BASE_REF" 2>/dev/null || true
+
+  # Diff from the merge base, not from the tip of the base branch: otherwise every
+  # commit landed on main since the PR was opened shows up as part of the PR.
+  BASE_SHA="$(git -C "$REPO" merge-base "origin/$BASE_REF" "$HEAD_SHA" 2>/dev/null \
+           || git -C "$REPO" merge-base "$BASE_REF" "$HEAD_SHA" 2>/dev/null || true)"
+  [ -n "$BASE_SHA" ] || die "could not find a merge base between $BASE_REF and PR #$IID"
+
+  git -C "$REPO" diff -U"$CONTEXT" "$BASE_SHA" "$HEAD_SHA" > "$OUT/diff.patch"
+  git -C "$REPO" diff --stat "$BASE_SHA" "$HEAD_SHA" > "$OUT/stat.txt"
+  git -C "$REPO" diff --name-only "$BASE_SHA" "$HEAD_SHA" > "$OUT/files.txt"
+  printf '%s\n' "$HEAD_SHA" > "$OUT/head_sha"
+  ;;
+
 branch)
   BASE="${BASE:-$(git -C "$REPO" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||')}"
   BASE="${BASE:-main}"
@@ -151,15 +234,17 @@ if [ ! -s "$OUT/diff.patch" ]; then
   die "the diff is empty - nothing to review"
 fi
 
-TITLE="$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get("title",""))' "$OUT/meta.json" 2>/dev/null || true)"
-DESC="$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print((d.get("description") or "")[:4000])' "$OUT/meta.json" 2>/dev/null || true)"
+TITLE="$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get("title") or "")' "$OUT/meta.json" 2>/dev/null || true)"
+# GitLab calls it "description", GitHub calls it "body".
+DESC="$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(((d.get("description") or d.get("body")) or "")[:4000])' "$OUT/meta.json" 2>/dev/null || true)"
 
 {
   echo "# Review bundle"
   echo
   echo "- repo: \`$REPO\`"
   echo "- mode: $MODE"
-  [ -n "$IID" ] && echo "- merge request: !$IID"
+  [ "$MODE" = "mr" ] && echo "- merge request: !$IID (GitLab)"
+  [ "$MODE" = "pr" ] && echo "- pull request: #$IID (GitHub)"
   [ -n "$TITLE" ] && echo "- title: $TITLE"
   echo "- files changed: $(wc -l < "$OUT/files.txt" | tr -d ' ')"
   echo "- diff bytes: $(wc -c < "$OUT/diff.patch" | tr -d ' ')"

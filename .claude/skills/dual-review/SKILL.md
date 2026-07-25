@@ -1,9 +1,9 @@
 ---
-name: gitlab-dual-review
-description: Review GitLab code with two independent AI reviewers - Claude reviews the change, Codex reviews it blind via `codex exec`, then the two reconcile into one adjudicated verdict and auto-fix what they agree on. Use this whenever the user asks to review a GitLab merge request or MR, review a branch or repo on GitLab, get a second opinion or cross-check on code, have Claude and Codex/GPT review something together, or asks for a "dual review", "double review", "second pair of eyes", or "code review with codex" - even if they only paste an MR URL or say "can you look at MR 42". Also use it when they want their own uncommitted changes reviewed by both models before pushing.
+name: dual-review
+description: Review code with two independent AI reviewers - Claude reviews the change, Codex reviews it blind via `codex exec`, then the two reconcile into one adjudicated verdict and auto-fix what they agree on. Works on GitLab merge requests, GitHub pull requests, a branch diff, or uncommitted changes. Use this whenever the user asks to review an MR or PR, review a branch or repo, get a second opinion or cross-check on code, have Claude and Codex/GPT review something together, or asks for a "dual review", "double review", "second pair of eyes", or "code review with codex" - even if they only paste an MR/PR URL or say "can you look at MR 42" or "review PR 7". Also use it when they want their own uncommitted changes reviewed by both models before pushing.
 ---
 
-# GitLab dual review
+# Dual review
 
 Two models reviewing the same code is only worth more than one if they review it
 **independently**. A second model shown the first one's findings mostly ratifies them:
@@ -19,33 +19,50 @@ being worth adjudicating, the auto-fix being safe — depends on holding that li
 ## Preflight
 
 ```bash
-glab auth status && codex login status && git -C <repo> rev-parse --show-toplevel
+codex login status && git -C <repo> rev-parse --show-toplevel
+git -C <repo> remote get-url origin      # which forge this is
 ```
 
 If `codex` is missing or unauthenticated, the review can still proceed — but say so up
 front, label the report **single-reviewer**, and do not auto-fix anything. The auto-fix
 gate is "both reviewers found it independently"; with one reviewer that gate does not
-exist. If `glab` is missing, see `references/setup-and-cli.md`.
+exist.
 
-If the repository is not cloned locally, clone it first (`glab repo clone group/proj`).
-Both reviewers need to read files around the diff, not just the diff.
+Forge tooling is only needed for MR/PR modes: `glab auth status` for GitLab, `gh` for
+GitHub PR *metadata* only — a GitHub PR review works with nothing but git, since the
+head is fetchable at `refs/pull/N/head`. Branch and working-tree reviews need neither.
+See `references/setup-and-cli.md` when something errors.
+
+If the repository is not cloned locally, clone it first. Both reviewers need to read
+files around the diff, not just the diff.
 
 ## 1. Build the review bundle
 
 ```bash
-scripts/gl_mr_bundle.sh --mr 42 --repo /path/to/clone --out /tmp/review-42
-# or: --branch feature/x [--base main]     for a branch diff
-# or: --working                            for uncommitted changes
+scripts/build_bundle.sh --detect 42 --repo /path/to/clone --out /tmp/review-42
+```
+
+`--detect` reads the origin remote and routes to the right forge, which is what you
+want by default: people say "MR" and "PR" interchangeably, and the remote is the
+authority on which one it actually is. Force it with `--mr 42` (GitLab) or `--pr 42`
+(GitHub) when the remote is ambiguous or you are reviewing a fork.
+
+Other modes, both forge-agnostic:
+
+```bash
+scripts/build_bundle.sh --branch feature/x [--base main] --repo /path
+scripts/build_bundle.sh --working --repo /path        # uncommitted changes
 ```
 
 This writes `meta.json`, `diff.patch` (15 lines of context), `files.txt`, `stat.txt`,
 and `BUNDLE.md`. Both reviewers read this same bundle — that is what makes their
 findings comparable.
 
-Then read the existing MR discussions before reviewing
-(`glab api projects/:fullpath/merge_requests/42/discussions --paginate`). Re-raising a
-point a human already made and the author already answered is the fastest way to make
-a review feel worthless.
+Then read the existing review threads before reviewing — GitLab:
+`glab api projects/:fullpath/merge_requests/42/discussions --paginate`; GitHub:
+`gh api repos/OWNER/REPO/pulls/42/comments --paginate`. Re-raising a point a human
+already made and the author already answered is the fastest way to make a review feel
+worthless.
 
 ## 2. Review it yourself, first, and commit to it
 
@@ -171,7 +188,7 @@ unless the user asks.
 Write `<bundle>/REVIEW.md` and summarise inline. Use this structure:
 
 ```markdown
-# Dual review: <MR !42 / branch / working tree> — <title>
+# Dual review: <MR !42 / PR #42 / branch / working tree> — <title>
 
 **Verdict:** approve | approve with comments | request changes
 **Reviewers:** Claude (claude-opus-5) + Codex (<model>) — independent, then reconciled

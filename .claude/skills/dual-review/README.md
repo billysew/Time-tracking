@@ -1,6 +1,6 @@
-# gitlab-dual-review
+# dual-review
 
-A Claude Code skill that reviews GitLab code with two independent reviewers — Claude
+A Claude Code skill that reviews code with two independent reviewers — Claude
 and Codex — then reconciles them into one adjudicated verdict and auto-fixes what both
 agree on.
 
@@ -12,36 +12,42 @@ meaningful and the disagreements worth adjudicating.
 
 ## Install
 
-The skill lives in this repo at `.claude/skills/gitlab-dual-review/`, so it is
+The skill lives in this repo at `.claude/skills/dual-review/`, so it is
 available automatically in any Claude Code session started here. To use it across all
 your projects, link it into your user skills directory:
 
 ```bash
-ln -s "$PWD/.claude/skills/gitlab-dual-review" ~/.claude/skills/gitlab-dual-review
+ln -s "$PWD/.claude/skills/dual-review" ~/.claude/skills/dual-review
 ```
 
 ## Requirements
 
-| Tool | Check | Notes |
+| Tool | Check | Needed for |
 |---|---|---|
-| `glab` | `glab auth status` | Read-only scopes are enough — nothing is posted to GitLab. |
-| `codex` | `codex login status` | Optional. Without it the review runs single-reviewer and says so. |
-| `git`, `python3` | — | Python 3, standard library only. |
+| `git`, `python3` | — | Everything. Python 3, standard library only. |
+| `codex` | `codex login status` | The second opinion. Without it the review runs single-reviewer, says so, and disables auto-fix. |
+| `glab` | `glab auth status` | GitLab MR mode only. Read-only scopes suffice — nothing is posted. |
+| `gh` | `gh auth status` | GitHub PR *metadata* only. A PR review works without it, just without the title and description. |
 
-Fedora: `sudo dnf install glab`, then `glab auth login`. For self-hosted GitLab,
-`glab auth login --hostname gitlab.example.com`.
+Branch and working-tree reviews need neither `glab` nor `gh`.
+
+Fedora: `sudo dnf install glab gh`, then `glab auth login` / `gh auth login`. For
+self-hosted GitLab, `glab auth login --hostname gitlab.example.com`.
 
 ## Use
 
-Just ask, in a session inside a clone of the GitLab repo:
+Just ask, in a session inside a clone of the repo:
 
-- "review MR 42 with codex"
+- "dual review MR 42" (GitLab) or "dual review PR 42" (GitHub)
 - "dual review the current branch before I push"
 - "get a second opinion on my uncommitted changes"
 
+The forge is detected from the `origin` remote, so "MR" and "PR" are interchangeable —
+the remote decides which one it actually is.
+
 ## What it does
 
-1. Builds a review bundle (MR metadata + full-context diff) that both reviewers read.
+1. Builds a review bundle (MR/PR metadata + full-context diff) that both reviewers read.
 2. Claude reviews it and commits its findings to disk.
 3. Codex reviews the same bundle blind, with read-only repo access.
 4. Findings are paired mechanically, then confirmed or split semantically.
@@ -60,7 +66,7 @@ Just ask, in a session inside a clone of the GitLab repo:
 SKILL.md                       the workflow Claude follows
 references/review-brief.md     the shared rubric both reviewers are given
 references/setup-and-cli.md    glab + codex exec flags, traps, troubleshooting
-scripts/gl_mr_bundle.sh        build the review bundle
+scripts/build_bundle.sh        build the review bundle (MR / PR / branch / working)
 scripts/codex_review.sh        run the blind Codex review
 scripts/extract_findings.py    parse findings out of a model's free-text reply
 scripts/merge_findings.py      pair the two reviewers' findings
