@@ -19,22 +19,25 @@ being worth adjudicating, the auto-fix being safe — depends on holding that li
 ## Preflight
 
 ```bash
-codex login status && git -C <repo> rev-parse --show-toplevel
-git -C <repo> remote get-url origin      # which forge this is
+scripts/doctor.sh --repo /path/to/clone
 ```
 
-If `codex` is missing or unauthenticated, the review can still proceed — but say so up
-front, label the report **single-reviewer**, and do not auto-fix anything. The auto-fix
-gate is "both reviewers found it independently"; with one reviewer that gate does not
-exist.
+One pass over every dependency, reporting which forge the repo is on and what is
+missing, with the fix for each. Run it before the first review in a repo — setup
+problems otherwise surface one at a time, each costing a full failed run to discover.
 
-Forge tooling is only needed for MR/PR modes: `glab auth status` for GitLab, `gh` for
-GitHub PR *metadata* only — a GitHub PR review works with nothing but git, since the
-head is fetchable at `refs/pull/N/head`. Branch and working-tree reviews need neither.
-See `references/setup-and-cli.md` when something errors.
+Relay what it says rather than pressing on through a blocker. Two results need
+judgement rather than just repetition:
+
+- **Codex missing or unauthenticated** — the review can still run, but say so up front,
+  label the report **single-reviewer**, and do not auto-fix anything. The auto-fix gate
+  is "both reviewers found it independently"; with one reviewer that gate does not exist.
+- **`gh` missing on a GitHub repo** — not a problem. PR review needs only git, since
+  the head is at `refs/pull/N/head`; `gh` adds the title and description.
 
 If the repository is not cloned locally, clone it first. Both reviewers need to read
-files around the diff, not just the diff.
+files around the diff, not just the diff. See `references/setup-and-cli.md` when
+something errors.
 
 ## 1. Build the review bundle
 

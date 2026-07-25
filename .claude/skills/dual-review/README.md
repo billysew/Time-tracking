@@ -22,6 +22,8 @@ ln -s "$PWD/.claude/skills/dual-review" ~/.claude/skills/dual-review
 
 ## Requirements
 
+Run `scripts/doctor.sh` to check all of this at once:
+
 | Tool | Check | Needed for |
 |---|---|---|
 | `git`, `python3` | — | Everything. Python 3, standard library only. |
@@ -66,6 +68,7 @@ the remote decides which one it actually is.
 SKILL.md                       the workflow Claude follows
 references/review-brief.md     the shared rubric both reviewers are given
 references/setup-and-cli.md    glab + codex exec flags, traps, troubleshooting
+scripts/doctor.sh              preflight: check every dependency at once
 scripts/build_bundle.sh        build the review bundle (MR / PR / branch / working)
 scripts/codex_review.sh        run the blind Codex review
 scripts/extract_findings.py    parse findings out of a model's free-text reply

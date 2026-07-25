@@ -59,7 +59,11 @@ git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || die "$REPO is not a git re
 OUT="${OUT:-$(mktemp -d "${TMPDIR:-/tmp}/dual-review-XXXXXX")}"
 mkdir -p "$OUT"
 
-REMOTE_URL="$(git -C "$REPO" remote get-url origin 2>/dev/null || true)"
+# Read the raw config value rather than `git remote get-url`, which applies any
+# url.<base>.insteadOf rewriting. A rewrite to a proxy or mirror would otherwise hide
+# which forge the repo actually lives on.
+REMOTE_URL="$(git -C "$REPO" config --get remote.origin.url 2>/dev/null \
+           || git -C "$REPO" remote get-url origin 2>/dev/null || true)"
 
 # The forge is a property of the remote, not of what the user called the change.
 # People say "MR" and "PR" interchangeably, so trust the remote over the wording.
